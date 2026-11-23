@@ -21,6 +21,8 @@ from plotly.offline import get_plotlyjs_version
 from scipy.stats import kruskal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # src/ (data_source, diversity)
+import data_source as ds  # noqa: E402
 from diversity import (rarefy_counts, alpha_diversity, observed_richness,  # noqa: E402
                        shannon_diversity)
 
@@ -210,6 +212,9 @@ with st.sidebar:
                 "no rarefaction and no Chao1.")
 
     metric = st.radio("Alpha diversity metric", list(available), format_func=METRICS.get)
+
+include_stage = False   # the "Include decomposition Stage" toggle lives on the modeling pages only
+with st.sidebar:
     metrics = [metric]
 
     date_col, date_fmt = None, "Auto"
@@ -226,7 +231,8 @@ with st.sidebar:
                        "(e.g. 5 Apr shown as 4 May), choose Day first above.")
 
 alpha = compute_alpha(df, depth)
-meta = (df[[SAMPLE_COL] + [c for c in META_COLS + ["Month"] + date_like if c in df.columns]]
+meta_cols_used = [c for c in META_COLS if include_stage or c != "Stage"]
+meta = (df[[SAMPLE_COL] + [c for c in meta_cols_used + ["Month"] + date_like if c in df.columns]]
         .drop_duplicates(SAMPLE_COL).set_index(SAMPLE_COL))
 meta = meta.rename(columns={"Family": "Location"})
 meta, month_order = add_month(meta, date_col, date_fmt)
@@ -245,7 +251,7 @@ show_all_dates = False
 if view == "By parameters":
     c1, c2, c3 = st.columns(3)
     group_by = c1.multiselect("Group by (combine several)", params,
-                              default=[p for p in ("Stage",) if p in params] or params[:1])
+                              default=[p for p in ("Season", "Location") if p in params] or params[:1])
     color_by = c2.selectbox("Color by", ["(none)"] + params)
     show_points = c3.checkbox("Show individual samples", value=True)
     if not group_by:
@@ -386,6 +392,28 @@ if rows:
     st.dataframe(pd.DataFrame(rows).set_index("metric"), use_container_width=True)
 st.caption("Kruskal-Wallis is run across the groups on the x-axis. It doesn't account for repeated "
            "sampling from the same carcass.")
+
+# Season-wise: the same comparison repeated inside each season (only when the
+# x-axis groups aren't themselves split by season, which would make it trivial).
+if view == "By parameters" and "Season" in plot_df.columns and len([g for g in group_by if g != "Season"]):
+    within = [g for g in group_by if g != "Season"]
+    st.markdown(f"**Within each season** -- {' | '.join(within)} compared separately in every season")
+    srows = []
+    for s_name, s_df in plot_df.groupby("Season"):
+        key_col = s_df[within].astype(str).agg(" | ".join, axis=1)
+        for key, label in METRICS.items():
+            if key not in metrics:
+                continue
+            grp = [s_df.loc[key_col == g, key].dropna().to_numpy() for g in sorted(key_col.unique())]
+            grp = [g for g in grp if len(g)]
+            try:
+                h, p = kruskal(*grp) if len(grp) >= 2 else (float("nan"), float("nan"))
+            except ValueError:
+                h, p = float("nan"), float("nan")
+            srows.append({"Season": s_name, "metric": label, "groups": len(grp), "n": int(sum(map(len, grp))),
+                          "H": round(h, 3) if h == h else h, "p_value": p})
+    if srows:
+        st.dataframe(pd.DataFrame(srows), hide_index=True, use_container_width=True)
 
 with st.expander("Per-sample values"):
     st.dataframe(plot_df[metrics + [c for c in plot_df.columns if c not in METRICS]])

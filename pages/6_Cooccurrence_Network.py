@@ -25,6 +25,7 @@ sys.path.insert(0, str(SRC_DIR))
 PROCESSED_DIR = SRC_DIR / "processed"
 
 from data_source import data_available, get_wide
+import data_source as ds
 import cooccurence as co
 from export_utils import add_figure_download_buttons
 
@@ -71,7 +72,7 @@ taxon_names = [c.replace("_relabund", "") for c in relabund_cols]
 # Position (Side/Under), not the Family taxonomic rank.
 POSITION_COL = "Family"
 has_season = "Season" in wide.columns
-has_stage = "Stage" in wide.columns
+has_stage = False   # the "Include decomposition Stage" toggle lives on the modeling pages only
 has_position = POSITION_COL in wide.columns
 
 if not has_season:

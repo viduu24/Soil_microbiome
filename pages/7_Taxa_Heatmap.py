@@ -26,6 +26,7 @@ sys.path.insert(0, str(SRC_DIR))
 PROCESSED_DIR = SRC_DIR / "processed"
 
 from data_source import data_available, get_wide
+import data_source as ds
 import taxa_heatmap as hm
 from export_utils import add_figure_download_buttons
 
@@ -45,7 +46,7 @@ with col_b:
 
 st.sidebar.header("Heatmap options")
 top_n = st.sidebar.slider("Number of taxa (top by mean abundance)", 5, 100, 30, 5)
-cluster_samples = st.sidebar.checkbox("Cluster samples (instead of Season/Stage/Position order)", False)
+cluster_samples = st.sidebar.checkbox("Cluster samples (instead of Season/Position/ADH order)", False)
 cluster_taxa = st.sidebar.checkbox("Cluster taxa (instead of abundance order)", False)
 
 wide = get_wide(PROCESSED_DIR, rank)
@@ -54,7 +55,7 @@ taxon_names = [c.replace("_relabund", "") for c in relabund_cols]
 
 POSITION_COL = "Family"
 has_season = "Season" in wide.columns
-has_stage = "Stage" in wide.columns
+has_stage = False   # the "Include decomposition Stage" toggle lives on the modeling pages only
 has_position = POSITION_COL in wide.columns
 
 if not has_season:
@@ -66,7 +67,7 @@ if relabund_cols:
 else:
     abundance_table = wide.set_index("sample.id")[taxon_names]
 
-meta = wide.set_index("sample.id")[[c for c in ["Season", "Stage", POSITION_COL] if c in wide.columns]]
+meta = wide.set_index("sample.id")[[c for c in ["Season", "Stage", POSITION_COL, "ADH"] if c in wide.columns]]
 
 ALL_LABEL = "All"
 ALL_SEASONS_LABEL = "All Seasons"
@@ -145,7 +146,7 @@ def _render_heatmap(sub_abundance: pd.DataFrame, label: str, key_prefix: str):
     try:
         matrix = hm.prepare_matrix(
             sub_abundance, meta=meta, top_n=top_n, transform=transform,
-            cluster_samples=cluster_samples, cluster_taxa=cluster_taxa,
+            cluster_samples=cluster_samples, cluster_taxa=cluster_taxa, include_stage=has_stage,
         )
     except ValueError as e:
         st.error(f"{label}: {e}")
@@ -153,7 +154,7 @@ def _render_heatmap(sub_abundance: pd.DataFrame, label: str, key_prefix: str):
 
     st.caption(f"{matrix.shape[1]} samples x {matrix.shape[0]} taxa")
 
-    fig = hm.plot_taxa_heatmap(matrix, meta=meta, transform=transform,
+    fig = hm.plot_taxa_heatmap(matrix, meta=meta, transform=transform, include_stage=has_stage,
                                title=f"{rank}-level heatmap -- {label}")
     st.plotly_chart(fig, use_container_width=True, theme=None, key=f"hm_{key_prefix}_chart")
 
@@ -230,7 +231,7 @@ def compare_view():
         try:
             m = hm.prepare_matrix(
                 sub[shared], meta=meta, top_n=len(shared), transform=transform,
-                cluster_samples=cluster_samples, cluster_taxa=False,
+                cluster_samples=cluster_samples, cluster_taxa=False, include_stage=has_stage,
             )
         except ValueError as e:
             st.error(f"{label}: {e}")
@@ -246,7 +247,7 @@ def compare_view():
     for col, m, (_, label, kp) in zip(plot_cols, matrices, selections):
         with col:
             st.caption(f"{label} -- {m.shape[1]} samples x {m.shape[0]} taxa")
-            fig = hm.plot_taxa_heatmap(m, meta=meta, transform=transform, title=label)
+            fig = hm.plot_taxa_heatmap(m, meta=meta, transform=transform, title=label, include_stage=has_stage)
             if zmin is not None:
                 _apply_shared_scale(fig, m, zmin, zmax)
             st.plotly_chart(fig, use_container_width=True, theme=None, key=f"hm_{kp}_chart")

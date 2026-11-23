@@ -18,6 +18,7 @@ PROCESSED_DIR = SRC_DIR / "processed"
 sys.path.insert(0, str(SRC_DIR))
 
 import data_source as ds
+from export_utils import add_figure_download_buttons
 
 st.set_page_config(page_title="Taxonomic Abundance Trajectories", layout="wide")
 
@@ -378,6 +379,69 @@ def plot_trajectories(
     )
 
     return fig
+
+def side_vs_under_table(df: pd.DataFrame, x_col: str, taxa: list[str], pos_col: str = "Family") -> pd.DataFrame:
+    """
+    Paired Side-vs-Under test per (Season, taxon). Samples are paired by
+    Carcass + x value (same carcass, same timepoint), so each Side sample is
+    compared with its own Under sample rather than with unrelated carcasses.
+    Wilcoxon signed-rank on the paired relative abundances (%); BH across rows.
+    Rows with fewer than 5 complete pairs are reported with NaN.
+    """
+    rows = []
+    seasons = sorted(df["Season"].dropna().unique().tolist()) if "Season" in df.columns else [None]
+    for season in seasons:
+        sub = df if season is None else df[df["Season"] == season]
+        for taxon in taxa:
+            t = sub[sub["taxon"] == taxon]
+            row = {"Season": season if season is not None else "All", "taxon": taxon, "n_pairs": 0,
+                   "mean_Side_%": np.nan, "mean_Under_%": np.nan, "median_diff_Under-Side_%": np.nan,
+                   "p_value": np.nan}
+            if "Carcass" in t.columns:
+                wide = (t.assign(pct=t["rel_abund"] * 100)
+                          .pivot_table(index=["Carcass", x_col], columns=pos_col, values="pct", aggfunc="mean"))
+                if {"Side", "Under"} <= set(wide.columns):
+                    pairs = wide[["Side", "Under"]].dropna()
+                    row["n_pairs"] = len(pairs)
+                    if len(pairs):
+                        row["mean_Side_%"] = pairs["Side"].mean()
+                        row["mean_Under_%"] = pairs["Under"].mean()
+                        row["median_diff_Under-Side_%"] = (pairs["Under"] - pairs["Side"]).median()
+                    if len(pairs) >= 5 and (pairs["Under"] - pairs["Side"]).abs().sum() > 0:
+                        try:
+                            row["p_value"] = stats.wilcoxon(pairs["Under"], pairs["Side"]).pvalue
+                        except ValueError:
+                            pass
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    if not out.empty:
+        out["q_value"] = _benjamini_hochberg(out["p_value"].to_numpy())
+    return out
+
+
+def plot_side_vs_under(df: pd.DataFrame, x_col: str, x_order: list[str] | None, taxa: list[str],
+                       show_error_bars: bool, pos_col: str = "Family") -> go.Figure:
+    """One row per taxon, one column per Season; Side and Under drawn as two coloured lines."""
+    sub = df[df["taxon"].isin(taxa)]
+    agg = (sub.groupby(["Season", pos_col, x_col, "taxon"], dropna=False)["rel_abund"]
+              .agg(mean="mean", sem="sem", n="count").reset_index())
+    agg["mean_pct"] = agg["mean"] * 100
+    agg["sem_pct"] = agg["sem"].fillna(0.0) * 100
+    agg = agg.sort_values(x_col) if not x_order else agg
+    fig = px.line(
+        agg, x=x_col, y="mean_pct", color=pos_col, facet_col="Season", facet_row="taxon",
+        error_y="sem_pct" if show_error_bars else None, markers=True,
+        category_orders={x_col: x_order} if x_order else None,
+        color_discrete_map={"Side": "#1f77b4", "Under": "#d62728"},
+        labels={"mean_pct": "Mean relative abundance (%)", pos_col: "Position"},
+    )
+    fig.update_traces(line=dict(width=2.5), marker=dict(size=7))
+    fig.update_yaxes(matches=None)
+    fig.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
+    fig.update_layout(height=max(450, 260 * len(taxa)), legend_title_text="Position",
+                      margin=dict(t=60, r=20, b=50, l=70), font=dict(size=13))
+    return fig
+
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
@@ -385,8 +449,8 @@ def plot_trajectories(
 def main():
     st.title("Taxonomic Abundance Trajectories")
     st.caption(
-        "Relative abundance trajectories across decomposition Stage or ADH, "
-        "faceted by metadata groupings."
+        "Relative abundance trajectories across ADH / days since death, "
+        "split by Season (and optionally by Side/Under position)."
     )
 
     if not ds.data_available(PROCESSED_DIR):
@@ -414,19 +478,22 @@ def main():
     # actually been run (see weather_merge.py / WEATHER_LOG_SOURCE) -- it
     # isn't present in combined_long.parquet until then, so it's only
     # offered here when the column is actually available.
-    x_axis_options = ["Stage", "ADH"]
+    # Stage is off by default (Season + ADH / Days Since Death carry the time
+    # axis), but can be switched back on here. Stage always stays in the
+    # metadata because the weather merge uses it as a join key.
+    include_stage = False   # the "Include decomposition Stage" toggle lives on the modeling pages only
+    x_axis_options = ["ADH"]
     if "DaysSinceDeath" in df_rank.columns:
         x_axis_options.append("Days Since Death")
+    if include_stage:
+        x_axis_options.append("Stage")
     x_choice = st.sidebar.radio("X-axis variable", options=x_axis_options, horizontal=True)
 
     if x_choice == "Stage":
-        if "Stage" not in df_rank.columns:
-            st.error("Column 'Stage' not found in metadata.")
-            return
         all_stages = df_rank["Stage"].dropna().unique().tolist()
         default_order = natural_stage_order(all_stages)
         x_order = st.sidebar.multiselect(
-            "Stage order (drag not supported — pick in desired sequence)",
+            "Stage order (pick in desired sequence)",
             options=all_stages,
             default=default_order,
         )
@@ -453,10 +520,51 @@ def main():
         x_label = "Days Since Death (calendar days, from daily weather log)"
         x_order = None
 
+    # --- Sidebar: view ---
+    # "Family" in the metadata is sampling position (Side / Under the carcass).
+    has_pos = "Family" in df_rank.columns and {"Side", "Under"} <= set(df_rank["Family"].dropna().unique())
+    view_mode = "Taxa over time"
+    if has_pos:
+        view_mode = st.sidebar.radio(
+            "View", ["Taxa over time", "Side vs Under"],
+            help="'Side vs Under' draws Side and Under as two lines for each chosen taxon, one column "
+                 "per season, and tests the difference with a paired test (same carcass, same timepoint).",
+        )
+
+    if view_mode == "Side vs Under":
+        st.sidebar.header("Taxa")
+        max_n = max(1, df_rank["taxon"].nunique())
+        default_taxa = top_n_taxa(df_rank, min(4, max_n), exclude_unclassified)
+        svu_taxa = st.sidebar.multiselect(
+            "Taxa to compare", options=sorted(df_rank["taxon"].unique().tolist()), default=default_taxa,
+            help="Keep this to a handful: each taxon gets its own row of panels.",
+        )
+        svu_err = st.sidebar.checkbox("Show error bars (SEM across carcasses)", value=False, key="svu_err")
+        if not svu_taxa:
+            st.warning("Select at least one taxon in the sidebar to plot.")
+            return
+        st.subheader("Side vs Under over time, by season")
+        fig = plot_side_vs_under(df_rank, x_col, x_order, svu_taxa, svu_err)
+        st.plotly_chart(fig, width="stretch", key="svu_chart")
+        add_figure_download_buttons(fig, filename=f"side_vs_under_{rank}_{x_choice.replace(' ', '_')}",
+                                    key_prefix="svu", width=1400, height=int(max(600, 280 * len(svu_taxa))))
+        st.subheader("Paired Side vs Under test")
+        st.caption(
+            "Within each season and taxon, each Side sample is paired with the Under sample from the same "
+            "carcass at the same timepoint, then compared with a Wilcoxon signed-rank test on relative "
+            "abundance (%). A positive median difference means higher under the carcass. q = Benjamini-"
+            "Hochberg across this table. Rows with fewer than 5 pairs are not tested."
+        )
+        svu_stats = side_vs_under_table(df_rank, x_col, svu_taxa)
+        st.dataframe(svu_stats, width="stretch", hide_index=True)
+        st.download_button("Download Side vs Under test (CSV)", svu_stats.to_csv(index=False).encode("utf-8"),
+                           file_name=f"side_vs_under_{rank}_{x_choice.replace(' ', '_')}.csv", mime="text/csv")
+        return
+
     # --- Sidebar: facet / grouping controls (moved above Taxa, since the
     # per-facet top-N option below needs to know which facets are active) ---
     st.sidebar.header("Grouping / Facets")
-    facet_candidates = [c for c in ["Season", "Family"] if c in df_rank.columns]
+    facet_candidates = [c for c in ["Season", "Family"] + (["Stage"] if include_stage else []) if c in df_rank.columns]
     facet_options = ["None"] + facet_candidates
     # "Family" in the metadata means sampling position (Side vs. Under the
     # carcass), NOT the Family taxonomic rank -- the underlying column is
@@ -467,7 +575,12 @@ def main():
     def _facet_label(c: str) -> str:
         return FACET_LABELS.get(c, c)
 
-    facet_row_choice = st.sidebar.selectbox("Facet rows by", options=facet_options, format_func=_facet_label, index=0)
+    # Season-wise by default: every analysis is split by season unless the
+    # user explicitly turns faceting off.
+    facet_row_choice = st.sidebar.selectbox(
+        "Facet rows by", options=facet_options, format_func=_facet_label,
+        index=facet_options.index("Season") if "Season" in facet_options else 0,
+    )
     facet_col_choice = st.sidebar.selectbox(
         "Facet columns by",
         options=[o for o in facet_options if o != facet_row_choice or o == "None"],

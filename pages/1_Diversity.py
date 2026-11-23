@@ -29,6 +29,8 @@ def load_alpha():
 
 
 def load_wide(rank: str) -> pd.DataFrame:
+    if rank == "ASV":
+        return ds.get_asv_wide(PROCESSED_DIR)
     return ds.get_wide(PROCESSED_DIR, rank)
 
 
@@ -37,7 +39,9 @@ if not ds.data_available(PROCESSED_DIR):
     st.stop()
 
 alpha_df = load_alpha()
-meta_grouping_cols = [c for c in ["Season", "Stage", "Family", "Carcass"] if c in alpha_df.columns]
+include_stage = False   # the "Include decomposition Stage" toggle lives on the modeling pages only
+meta_grouping_cols = [c for c in ["Season"] + (["Stage"] if include_stage else []) + ["Family", "Carcass"]
+                      if c in alpha_df.columns]
 # Continuous (numeric) variables suitable for a scatter-style "diversity over
 # time" view, as opposed to the categorical box-plot grouping above.
 # DaysSinceDeath only exists once wrangle.py's weather merge has been run.
@@ -49,8 +53,46 @@ def _group_label(c: str) -> str:
     return GROUP_LABELS.get(c, c)
 
 st.sidebar.header("Data")
-rank = st.sidebar.radio("Taxonomic rank", options=["Family", "Phylum"], horizontal=True)
+rank = st.sidebar.radio("Taxonomic level", options=ds.available_ranks(PROCESSED_DIR, include_asv=True),
+                        horizontal=True,
+                        help="ASV appears once wrangle.py has been run with ASV_TABLE_PATH / "
+                             "ASV_TAXONOMY_PATH set (diversity on individual sequence variants "
+                             "instead of collapsed Family/Phylum counts).")
 alpha_rank = alpha_df[alpha_df["rank"] == rank]
+
+# --- Season-wise scope + optional stage-based sample set ---
+SEASON_ALL = "All seasons"
+seasons_avail = sorted(alpha_df["Season"].dropna().astype(str).unique().tolist()) if "Season" in alpha_df.columns else []
+season_scope = st.sidebar.selectbox(
+    "Season", [SEASON_ALL] + seasons_avail,
+    help="Restrict every plot and test on this page to one season. With 'All seasons', "
+         "the alpha box plots are split by season and the within-season PERMANOVA table "
+         "below tests each season separately.",
+)
+stage_set = "All stages"
+if "Stage" in alpha_df.columns:
+    stage_set = st.sidebar.radio(
+        "Samples (by stage)", ds.stage_subset_options(), horizontal=False,
+        help="'Fresh only' is a baseline: before the carcass changes the soil, Side and Under "
+             "shouldn't differ. 'Exclude Fresh' keeps only the stages where they can.",
+    )
+
+
+def _scope(df: pd.DataFrame, season: bool = True) -> pd.DataFrame:
+    """Apply the stage sample-set filter (and the season filter unless season=False)."""
+    if "Stage" in df.columns and stage_set != "All stages":
+        df = df[ds.stage_subset_mask(df["Stage"], stage_set).to_numpy()]
+    if season and season_scope != SEASON_ALL and "Season" in df.columns:
+        df = df[df["Season"].astype(str) == season_scope]
+    return df
+
+
+alpha_rank = _scope(alpha_rank)
+if alpha_rank.empty:
+    st.warning(f"No alpha diversity rows for {rank} with the current filters"
+               + (" -- re-run wrangle.py with the ASV paths set." if rank == "ASV" else "."))
+scope_note = f"{season_scope}" + ("" if stage_set == "All stages" else f", {stage_set}")
+st.caption(f"Showing: **{rank}**, **{scope_note}**")
 
 # --- Alpha diversity ---
 st.header("Alpha diversity")
@@ -66,15 +108,37 @@ alpha_view = st.sidebar.radio(
 )
 
 if alpha_view == "By category (box plot)":
-    group_col = st.sidebar.selectbox("Group alpha diversity by", options=meta_grouping_cols, format_func=_group_label)
+    box_group_options = [c for c in meta_grouping_cols if not (c == "Season" and season_scope == SEASON_ALL)] \
+        or meta_grouping_cols
+    default_box = box_group_options.index("Family") if "Family" in box_group_options else 0
+    group_col = st.sidebar.selectbox("Group alpha diversity by", options=box_group_options,
+                                     index=default_box, format_func=_group_label)
+    split_by_season = season_scope == SEASON_ALL and group_col != "Season" and "Season" in alpha_rank.columns
     fig_alpha = px.box(
         alpha_rank, x=group_col, y=metric, color=group_col, points="all",
-        labels={metric: metric.replace("_", " ").title()},
+        facet_col="Season" if split_by_season else None,
+        category_orders={"Season": seasons_avail},
+        labels={metric: metric.replace("_", " ").title(), group_col: _group_label(group_col)},
     )
+    fig_alpha.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
     fig_alpha.update_layout(showlegend=False, height=450)
     st.plotly_chart(fig_alpha, use_container_width=True)
     add_figure_download_buttons(fig_alpha, filename=f"alpha_diversity_{metric}_by_{group_col}", key_prefix="alpha_box")
-    table_cols = ["sample.id", group_col, "observed_richness", "chao1", "shannon"]
+    table_cols = ["sample.id"] + (["Season"] if split_by_season else []) + [group_col, "observed_richness", "chao1", "shannon"]
+
+    # Within-season test of the chosen grouping (Kruskal-Wallis / Mann-Whitney)
+    from scipy.stats import kruskal as _kruskal
+    rows = []
+    season_groups = alpha_rank.groupby("Season") if "Season" in alpha_rank.columns else [(season_scope, alpha_rank)]
+    for s_name, s_df in season_groups:
+        vals = [g[metric].dropna().to_numpy() for _, g in s_df.groupby(group_col)]
+        vals = [v for v in vals if len(v)]
+        p = _kruskal(*vals).pvalue if len(vals) >= 2 and sum(len(v) for v in vals) > len(vals) else float("nan")
+        rows.append({"Season": s_name, "groups": len(vals), "n": int(sum(len(v) for v in vals)), "p_value": p})
+    if rows:
+        st.caption(f"{_group_label(group_col)} compared within each season (Kruskal-Wallis; with two groups "
+                   f"this is equivalent to Mann-Whitney):")
+        st.dataframe(pd.DataFrame(rows).round({"p_value": 4}), hide_index=True, width="stretch")
 else:
     x_col = st.sidebar.selectbox("X-axis (continuous)", options=numeric_candidates, format_func=_group_label)
     color_choice = st.sidebar.selectbox(
@@ -109,7 +173,8 @@ st.divider()
 
 # --- Beta diversity ---
 st.header("Beta diversity (PCoA)")
-wide_df = load_wide(rank)
+wide_all = _scope(load_wide(rank), season=False)   # stage filter only (for within-season tests)
+wide_df = _scope(wide_all)                           # + season filter (what's plotted)
 # Raw count columns are the ones with a matching "<name>_relabund" sibling.
 relabund_cols = [c for c in wide_df.columns if c.endswith("_relabund")]
 count_cols = [c.replace("_relabund", "") for c in relabund_cols]
@@ -281,7 +346,7 @@ if counts_wide is not None and len(counts_wide) > 2:
         st.caption(
             f"PERMANOVA isn't shown here since '{_group_label(beta_group_col)}' is a "
             f"continuous variable, not discrete groups -- switch 'Color PCoA by' to a "
-            f"categorical variable (e.g. Season, Stage, Position) to test group separation."
+            f"categorical variable (e.g. Season, Position) to test group separation."
         )
     elif st.button("Run PERMANOVA (999 permutations)"):
         grouping = wide_df.set_index("sample.id")[beta_group_col]
@@ -292,6 +357,32 @@ if counts_wide is not None and len(counts_wide) > 2:
             f"({result['permutations']} permutations) -- tests whether "
             f"'{_group_label(beta_group_col)}' group centroids differ in {beta_metric} space."
         )
+
+    st.divider()
+    st.subheader("Within-season PERMANOVA")
+    st.caption(
+        f"Tests one grouping variable separately inside each season ({beta_metric}, {rank}), plus a "
+        "pooled row -- the season-wise version of the test above. q = Benjamini-Hochberg across seasons. "
+        "Set 'Samples (by stage)' to 'Fresh only' in the sidebar for the Fresh baseline check."
+    )
+    ws_options = [c for c in meta_grouping_cols if c not in ("Season", "Carcass")] or meta_grouping_cols
+    ws_var = st.selectbox("Grouping variable", ws_options, format_func=_group_label, key="ws_var",
+                          index=ws_options.index("Family") if "Family" in ws_options else 0)
+    if st.button("Run within-season PERMANOVA (999 permutations)", key="ws_run"):
+        counts_all = wide_all.set_index("sample.id")[count_cols]
+        dist_all = div.beta_diversity(counts_all, metric=beta_metric)
+        with st.spinner("Running one PERMANOVA per season..."):
+            ws_table = div.permanova_by_season(dist_all, wide_all.set_index("sample.id"),
+                                               group_col=ws_var, permutations=999)
+        st.session_state["ws_table"] = (ws_table, ws_var, rank, beta_metric, stage_set)
+    if "ws_table" in st.session_state:
+        ws_table, v_used, r_used, m_used, set_used = st.session_state["ws_table"]
+        st.caption(f"{_group_label(v_used)} -- {r_used}, {m_used}, {set_used}")
+        st.dataframe(ws_table.round({"pseudo_F": 2, "R2": 3, "p_value": 4, "q_value_seasons": 4}),
+                     hide_index=True, width="stretch")
+        st.download_button("Download within-season PERMANOVA (CSV)", ws_table.to_csv(index=False).encode("utf-8"),
+                           file_name=f"permanova_within_season_{v_used}_{r_used}_{m_used}.csv",
+                           mime="text/csv", key="ws_csv")
 
     st.divider()
     st.subheader("PERMANOVA table")
@@ -378,9 +469,9 @@ if counts_wide is not None and len(counts_wide) > 2:
     st.divider()
     st.subheader("Two-way PERMANOVA (with interaction)")
     st.caption(
-        "Tests whether two grouping variables INTERACT -- e.g. whether the Stage effect "
+        "Tests whether two grouping variables INTERACT -- e.g. whether the Position effect "
         "on community composition looks different depending on Season, not just whether "
-        "Season and Stage each separately matter. Equivalent to "
+        "Season and Position each separately matter. Equivalent to "
         "`adonis2(dist ~ A * B, by = \"terms\")` in R's vegan package."
     )
     interaction_candidates = [c for c in meta_grouping_cols if c in wide_df.columns]

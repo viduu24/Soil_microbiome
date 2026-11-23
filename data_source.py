@@ -32,6 +32,7 @@ _SESSION_KEYS = {
     "phylum_wide": "uploaded_phylum_wide",
     "alpha_diversity": "uploaded_alpha_diversity",
     "core_microbiome": "uploaded_core_microbiome",
+    "asv_counts": "uploaded_asv_counts",
 }
 
 
@@ -60,6 +61,21 @@ def get_wide(processed_dir: Path, rank: str) -> pd.DataFrame:
     return pd.read_parquet(processed_dir / fname)
 
 
+def asv_available(processed_dir: Path) -> bool:
+    """True if ASV-level counts exist (uploaded this session, or written by wrangle.py)."""
+    return (st.session_state.get(_SESSION_KEYS["asv_counts"]) is not None
+            or (processed_dir / "asv_counts.parquet").exists())
+
+
+def get_asv_counts(processed_dir: Path) -> pd.DataFrame:
+    """Rarefied samples x ASVs count table (index sample.id). Metadata NOT attached --
+    join it from get_alpha_diversity() or combined_long when needed."""
+    key = _SESSION_KEYS["asv_counts"]
+    if st.session_state.get(key) is not None:
+        return st.session_state[key]
+    return pd.read_parquet(processed_dir / "asv_counts.parquet")
+
+
 def get_alpha_diversity(processed_dir: Path) -> pd.DataFrame:
     key = _SESSION_KEYS["alpha_diversity"]
     if st.session_state.get(key) is not None:
@@ -80,6 +96,7 @@ def store_uploaded_results(
     phylum_wide: pd.DataFrame,
     alpha_diversity: pd.DataFrame,
     core_microbiome: pd.DataFrame = None,
+    asv_counts: pd.DataFrame = None,
 ) -> None:
     """Called by the Upload Data page once its pipeline run finishes, to make
     the results visible to every other page via the getters above."""
@@ -89,9 +106,82 @@ def store_uploaded_results(
     st.session_state[_SESSION_KEYS["alpha_diversity"]] = alpha_diversity
     if core_microbiome is not None:
         st.session_state[_SESSION_KEYS["core_microbiome"]] = core_microbiome
+    if asv_counts is not None:
+        st.session_state[_SESSION_KEYS["asv_counts"]] = asv_counts
 
 
 def clear_uploaded_results() -> None:
     """Lets the Upload Data page offer a 'switch back to local data' reset."""
     for key in _SESSION_KEYS.values():
         st.session_state.pop(key, None)
+
+
+# ---------------------------------------------------------------------------
+# ASV-level wide table (same layout as family_wide / phylum_wide)
+# ---------------------------------------------------------------------------
+
+def get_asv_wide(processed_dir: Path) -> pd.DataFrame:
+    """ASV counts in the same wide layout as get_wide(): metadata columns +
+    raw count columns + '<ASV>_relabund' columns, one row per sample. Metadata
+    is taken from combined_long so it matches every other page."""
+    counts = get_asv_counts(processed_dir)
+    long = get_combined_long(processed_dir)
+    meta_cols = [c for c in long.columns if c not in ("taxon", "rel_abund", "rank")]
+    meta = long[meta_cols].drop_duplicates("sample.id").set_index("sample.id")
+    ids = counts.index.intersection(meta.index)
+    counts = counts.loc[ids]
+    counts = counts.loc[:, counts.sum(axis=0) > 0]
+    rel = counts.div(counts.sum(axis=1), axis=0)
+    rel.columns = [f"{c}_relabund" for c in rel.columns]
+    return pd.concat([meta.loc[ids], counts, rel], axis=1).rename_axis("sample.id").reset_index()
+
+
+def available_ranks(processed_dir: Path, include_asv: bool = False) -> list:
+    ranks = ["Family", "Phylum"]
+    if include_asv and asv_available(processed_dir):
+        ranks.append("ASV")
+    return ranks
+
+
+# ---------------------------------------------------------------------------
+# Shared "Include decomposition Stage" switch
+# ---------------------------------------------------------------------------
+# Stage is OFF by default on every page (analyses are season-wise, with ADH /
+# days since death as the time axis). One sidebar checkbox per page, all
+# synced through one session value, so switching it on once keeps it on as
+# you move between pages.
+
+_STAGE_STATE = "_include_stage"
+
+
+def include_stage_toggle(page_key: str, available: bool = True) -> bool:
+    if not available:
+        return False
+    widget_key = f"_stage_cb_{page_key}"
+    if widget_key not in st.session_state:
+        st.session_state[widget_key] = st.session_state.get(_STAGE_STATE, False)
+
+    def _sync():
+        st.session_state[_STAGE_STATE] = st.session_state[widget_key]
+
+    st.sidebar.checkbox(
+        "Include decomposition Stage", key=widget_key, on_change=_sync,
+        help="Off by default: analyses are season-wise, with ADH / days since death as the "
+             "time axis. Turn on to bring Stage back as a grouping / target / filter option. "
+             "The setting carries over to the other pages.",
+    )
+    return bool(st.session_state[widget_key])
+
+
+def stage_subset_options() -> list:
+    return ["All stages", "Exclude Fresh", "Fresh only"]
+
+
+def stage_subset_mask(stage: pd.Series, choice: str) -> pd.Series:
+    """Boolean mask for the All / Exclude Fresh / Fresh only sample-set choice."""
+    is_fresh = stage.astype(str).str.strip().str.lower().str.startswith("fresh")
+    if choice == "Fresh only":
+        return is_fresh
+    if choice == "Exclude Fresh":
+        return ~is_fresh
+    return pd.Series(True, index=stage.index)
