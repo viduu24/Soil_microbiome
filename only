@@ -1,0 +1,39 @@
+warning: in the working copy of 'data_source.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'diversity.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/0_Upload_Data.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/1_Diversity.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/2_Alpha_Diversity.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/3_Differential_Abundance.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/5_Source_Tracking.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/6_Cooccurrence_Network.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/7_Taxa_Heatmap.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pages/8_Predict_PMI_ADH.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'taxa_heatmap.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'trajectories.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'upload_pipeline.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'wrangle.py', LF will be replaced by CRLF the next time Git touches it
+ __pycache__/data_source.cpython-313.pyc     | Bin [31m5538[m -> [32m10787[m bytes
+ __pycache__/diversity.cpython-313.pyc       | Bin [31m31793[m -> [32m35347[m bytes
+ __pycache__/taxa_heatmap.cpython-313.pyc    | Bin [31m9238[m -> [32m9776[m bytes
+ __pycache__/upload_pipeline.cpython-313.pyc | Bin [31m14263[m -> [32m14273[m bytes
+ __pycache__/wrangle.cpython-313.pyc         | Bin [31m15867[m -> [32m16733[m bytes
+ data_source.py                              |  90 [32m++++++++++[m
+ diversity.py                                |  42 [32m+++++[m
+ pages/0_Upload_Data.py                      |  12 [32m+[m[31m-[m
+ pages/1_Diversity.py                        | 109 [32m+++++++++++[m[31m-[m
+ pages/2_Alpha_Diversity.py                  |  32 [32m+++[m[31m-[m
+ pages/3_Differential_Abundance.py           |  64 [32m++++++[m[31m-[m
+ pages/4_PMI_Modeling.py                     | 262 [31m----------------------------[m
+ pages/5_Source_Tracking.py                  |  14 [32m+[m[31m-[m
+ pages/6_Cooccurrence_Network.py             |   3 [32m+[m[31m-[m
+ pages/7_Taxa_Heatmap.py                     |  15 [32m+[m[31m-[m
+ pages/8_Predict_PMI_ADH.py                  |  23 [32m++[m[31m-[m
+ processed/alpha_diversity.parquet           | Bin [31m21172[m -> [32m26015[m bytes
+ processed/combined_long.parquet             | Bin [31m86597[m -> [32m86596[m bytes
+ processed/family_wide.parquet               | Bin [31m517395[m -> [32m517394[m bytes
+ processed/phylum_wide.parquet               | Bin [31m86761[m -> [32m86760[m bytes
+ taxa_heatmap.py                             |  20 [32m++[m[31m-[m
+ trajectories.py                             | 131 [32m+++++++++++++[m[31m-[m
+ upload_pipeline.py                          |   6 [32m+[m[31m-[m
+ wrangle.py                                  |  20 [32m++[m[31m-[m
+ 24 files changed, 523 insertions(+), 320 deletions(-)

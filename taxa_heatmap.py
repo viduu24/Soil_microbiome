@@ -55,12 +55,12 @@ def _cluster_order(mat: pd.DataFrame) -> list:
 
 def prepare_matrix(abundance: pd.DataFrame, meta: pd.DataFrame = None, top_n: int = 30,
                    transform: str = "log10", cluster_samples: bool = False,
-                   cluster_taxa: bool = False) -> pd.DataFrame:
+                   cluster_taxa: bool = False, include_stage: bool = False) -> pd.DataFrame:
     """
     `abundance`: samples (rows) x taxa (columns), relative abundance or counts.
     Returns a taxa x samples matrix, ready for plot_taxa_heatmap().
     Taxa are ranked by mean abundance and cut to `top_n` (before any
-    clustering); samples are ordered by Season -> Stage -> Position
+    clustering); samples are ordered by Season -> Position -> ADH
     unless `cluster_samples` is set.
     """
     df = abundance.loc[:, abundance.sum(axis=0) > 0]
@@ -87,7 +87,8 @@ def prepare_matrix(abundance: pd.DataFrame, meta: pd.DataFrame = None, top_n: in
     if cluster_samples:
         sample_order = _cluster_order(sel)
     elif meta is not None:
-        cols = [c for c in ["Season", "Stage", "Family"] if c in meta.columns]
+        order_cols = ["Season", "Stage", "Family", "ADH"] if include_stage else ["Season", "Family", "ADH"]
+        cols = [c for c in order_cols if c in meta.columns]
         m = meta.loc[meta.index.intersection(sel.index)]
         sample_order = list(m.sort_values(cols + []).index) if cols else list(sel.index)
         sample_order += [s for s in sel.index if s not in sample_order]
@@ -101,7 +102,8 @@ def prepare_matrix(abundance: pd.DataFrame, meta: pd.DataFrame = None, top_n: in
 
 
 def plot_taxa_heatmap(matrix: pd.DataFrame, meta: pd.DataFrame = None,
-                      title: str = "Taxa x sample heatmap", transform: str = "log10") -> go.Figure:
+                      title: str = "Taxa x sample heatmap", transform: str = "log10",
+                      include_stage: bool = False) -> go.Figure:
     """Dark-theme heatmap; taxa names on y, sample IDs on x."""
     n_taxa, n_samples = matrix.shape
     diverging = transform in ("clr", "zscore")
@@ -110,13 +112,15 @@ def plot_taxa_heatmap(matrix: pd.DataFrame, meta: pd.DataFrame = None,
     if meta is not None:
         md = meta.reindex(matrix.columns)
         season = md["Season"].astype(str).to_numpy() if "Season" in md else np.full(n_samples, "")
-        stage = md["Stage"].astype(str).to_numpy() if "Stage" in md else np.full(n_samples, "")
+        adh = md["ADH"].astype(str).to_numpy() if "ADH" in md else np.full(n_samples, "")
+        if include_stage and "Stage" in md:
+            adh = np.char.add(np.char.add(adh.astype(str), "  Stage: "), md["Stage"].astype(str).to_numpy().astype(str))
         pos = md["Family"].astype(str).to_numpy() if "Family" in md else np.full(n_samples, "")
     else:
-        season = stage = pos = np.full(n_samples, "")
+        season = adh = pos = np.full(n_samples, "")
     custom = np.empty((n_taxa, n_samples, 3), dtype=object)
     custom[:, :, 0] = season
-    custom[:, :, 1] = stage
+    custom[:, :, 1] = adh
     custom[:, :, 2] = pos
 
     heat = go.Heatmap(
@@ -130,7 +134,7 @@ def plot_taxa_heatmap(matrix: pd.DataFrame, meta: pd.DataFrame = None,
         ygap=1,
         colorbar=dict(title=dict(text=_COLORBAR_TITLES[transform]), thickness=16),
         hovertemplate=("<b>%{y}</b><br>Sample: %{x}"
-                       "<br>Season: %{customdata[0]}  Stage: %{customdata[1]}  Position: %{customdata[2]}"
+                       "<br>Season: %{customdata[0]}  ADH: %{customdata[1]}  Position: %{customdata[2]}"
                        "<br>Value: %{z:.4g}<extra></extra>"),
         name="Abundance heatmap",
     )

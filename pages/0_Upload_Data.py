@@ -36,8 +36,8 @@ col1, col2 = st.columns(2)
 with col1:
     metadata_file = st.file_uploader(
         "Metadata file (one row per sample)", type=["csv", "txt", "tsv", "xlsx", "xls"],
-        help="Needs at least: a sample ID column, a Season column, a numeric time proxy "
-             "(e.g. ADH), and a decomposition Stage column. Delimiter is auto-detected "
+        help="Needs at least: a sample ID column, a Season column and a numeric time proxy "
+             "(e.g. ADH); a decomposition Stage column is optional. Delimiter is auto-detected "
              "for .csv/.txt/.tsv files.",
     )
 with col2:
@@ -68,7 +68,9 @@ map_col1, map_col2 = st.columns(2)
 sample_id_col = map_col1.selectbox("Sample ID column", options=meta_columns)
 season_col = map_col2.selectbox("Season column", options=meta_columns)
 adh_col = map_col1.selectbox("Numeric time proxy (e.g. ADH)", options=meta_columns)
-stage_col = map_col2.selectbox("Decomposition Stage column", options=meta_columns)
+stage_col = map_col2.selectbox("Decomposition Stage column (optional)", options=["-- none --"] + meta_columns,
+                               help="Optional. Only needed for the Stage option (off by default) and the "
+                                    "weather merge in step 5.")
 
 st.caption("Optional (enable more dashboard features if provided):")
 map_col3, map_col4 = st.columns(2)
@@ -81,7 +83,9 @@ carcass_col = map_col4.selectbox(
     help="Enables the Source Tracking page, which orders each individual's samples over time.",
 )
 
-column_mapping = {"sample_id": sample_id_col, "season": season_col, "adh": adh_col, "stage": stage_col}
+column_mapping = {"sample_id": sample_id_col, "season": season_col, "adh": adh_col}
+if stage_col != "-- none --":
+    column_mapping["stage"] = stage_col
 if position_col != none_option:
     column_mapping["position"] = position_col
 if carcass_col != none_option:

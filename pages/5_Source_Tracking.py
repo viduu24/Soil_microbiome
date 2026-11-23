@@ -1,11 +1,12 @@
 # src/pages/4_Source_Tracking.py
 import sys
 from pathlib import Path
-from export_utils import add_figure_download_buttons
 
 SRC_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SRC_DIR))
 PROCESSED_DIR = SRC_DIR / "processed"
+
+from export_utils import add_figure_download_buttons
 
 import streamlit as st
 import pandas as pd
@@ -52,6 +53,13 @@ wide = mdl.pivot_relabund_wide(df_all, rank=rank)  # sample.id x taxon RELATIVE 
 meta_lookup_cols = [c for c in meta_cols if c != "sample.id"]
 meta_lookup = df_all[df_all["rank"] == rank].drop_duplicates("sample.id").set_index("sample.id")[meta_lookup_cols]
 
+# Season-wise: pick a season (or all), then carcasses within it. Each carcass
+# belongs to one season, so results are also split by season in the plot.
+if "Season" in meta_lookup.columns:
+    seasons_avail = sorted(meta_lookup["Season"].dropna().astype(str).unique().tolist())
+    season_scope = st.sidebar.selectbox("Season", ["All seasons"] + seasons_avail)
+    if season_scope != "All seasons":
+        meta_lookup = meta_lookup[meta_lookup["Season"].astype(str) == season_scope]
 carcass_options = sorted(meta_lookup["Carcass"].dropna().unique().tolist())
 selected_carcasses = st.sidebar.multiselect("Carcasses to include", options=carcass_options, default=carcass_options)
 
@@ -76,6 +84,7 @@ if st.sidebar.button("Run source tracking", type="primary"):
                     records.append({
                         "sample.id": sink_id,
                         "Carcass": carcass,
+                        "Season": carcass_samples.loc[sink_id, "Season"] if "Season" in carcass_samples.columns else "All",
                         "ADH": carcass_samples.loc[sink_id, "ADH"],
                         "source": source_name,
                         "proportion": proportion,
@@ -93,6 +102,7 @@ if "source_result" in st.session_state and not st.session_state["source_result"]
         y="proportion",
         color="source",
         points="all",
+        facet_col="Season" if result["Season"].nunique() > 1 else None,
         labels={
             "proportion": "Proportion of sink community explained",
             "ADH": "ADH (sink sample)",
@@ -100,6 +110,8 @@ if "source_result" in st.session_state and not st.session_state["source_result"]
         },
         color_discrete_sequence=px.colors.qualitative.Plotly,
     )
+    fig.update_xaxes(matches=None)
+    fig.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
 
     # Website appearance
     # Keep the normal Streamlit/Plotly background.

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import diversity as div
 import weather_merge as wm
+import asv as asv_mod
 
 DATA_DIR = Path("data")
 OUT_DIR = Path("processed")
@@ -19,7 +20,15 @@ OUT_DIR.mkdir(exist_ok=True)
 # arbitrary "smallest sample" cutoff -- inspect the rarefaction_curve()
 # output (processed/*_rarefaction_curve.parquet) and adjust these before
 # trusting downstream diversity/ANCOM results.
-RAREFACTION_DEPTH = {"Family": 7000, "Phylum": 7000}
+RAREFACTION_DEPTH = {"Family": 7000, "Phylum": 7000, "ASV": 7000}
+
+# Optional ASV-level inputs (QIIME 2 exports). When both are set, wrangle.py
+# also writes processed/asv_counts.parquet (rarefied samples x ASVs) and adds
+# rank == "ASV" rows to alpha_diversity.parquet, so the Diversity page can run
+# alpha/beta diversity on ASVs instead of only Family/Phylum. Leave as None to
+# skip -- nothing else changes.
+ASV_TABLE_PATH = "C:/Users/vidus/OneDrive/Documents/Desktop/Benbow RA/Re_ Datasets/ASV_taxa_table.csv"
+ASV_TAXONOMY_PATH = "C:/Users/vidus/OneDrive/Documents/Desktop/Benbow RA/Re_ Datasets/ASV_ID_table.csv"
 
 # Optional: source for the daily weather + cumulative ADH + observed
 # Decomposition Stage log (one row per calendar day, shared across every
@@ -294,6 +303,15 @@ def run_pipeline():
         alpha_frames.append(a.reset_index())
     alpha_df = pd.concat(alpha_frames, ignore_index=True)
     alpha_df = alpha_df.merge(soil_meta, on="sample.id", how="left")
+
+    # --- Optional: ASV-level diversity (see ASV_TABLE_PATH at top) ---
+    if ASV_TABLE_PATH and ASV_TAXONOMY_PATH:
+        asv_res = asv_mod.process_asv(ASV_TABLE_PATH, ASV_TAXONOMY_PATH, soil_meta,
+                                      depth=RAREFACTION_DEPTH["ASV"])
+        print("ASV processing:", asv_res["report"])
+        asv_res["asv_counts"].to_parquet(OUT_DIR / "asv_counts.parquet")
+        asv_res["asv_curve"].to_parquet(OUT_DIR / "asv_rarefaction_curve.parquet")
+        alpha_df = pd.concat([alpha_df, asv_res["asv_alpha"]], ignore_index=True)
 
     # --- Core microbiome per rank/Season (taxa present in ALL of a
     # Season's samples) -- change group_col/presence_threshold as needed ---

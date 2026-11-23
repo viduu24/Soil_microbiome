@@ -47,6 +47,7 @@ sys.path.insert(0, str(SRC_DIR))
 PROCESSED_DIR = SRC_DIR / "processed"
 
 from data_source import data_available, get_wide
+import data_source as ds
 from export_utils import add_figure_download_buttons
 
 st.set_page_config(page_title="Predict PMI / ADH / Position / Stage", layout="wide")
@@ -98,11 +99,12 @@ target_options = preferred + [c for c in numeric_cols if c not in preferred]
 has_position = POSITION_COL in wide.columns
 has_season = SEASON_COL in wide.columns
 has_stage = STAGE_COL in wide.columns
+include_stage = ds.include_stage_toggle("predict", has_stage)
 
 CLASS_TARGETS = {}
 if has_position:
     CLASS_TARGETS["Position (Side vs Under)"] = POSITION_COL
-if has_stage:
+if has_stage and include_stage:
     CLASS_TARGETS["Stage"] = STAGE_COL
 if has_season:
     CLASS_TARGETS["Season"] = SEASON_COL
@@ -149,13 +151,20 @@ with c3:
     if has_season and cls_col != SEASON_COL:
         seasons_avail = sorted(wide[SEASON_COL].dropna().astype(str).unique().tolist())
         season_scope = st.selectbox("Season (analyse within a season)", ["All", EACH_SEASON] + seasons_avail,
-                                    key="ml_season",
+                                    index=1, key="ml_season",
                                     help="One season: restricts everything to that season's carcasses, so the models "
                                          "can't use season as a shortcut. 'Every season': runs the whole benchmark "
                                          "separately in each season and compares them. Fewer carcasses per season "
                                          "means noisier scores.")
     else:
         season_scope = "All"
+    stage_set = "All stages"
+    if has_stage and cls_col != STAGE_COL:
+        stage_set = st.selectbox(
+            "Samples (by stage)", ds.stage_subset_options(), key="ml_stageset",
+            help="For Side vs Under: 'Fresh only' is a baseline -- before the carcass changes the soil, "
+                 "Side and Under shouldn't be distinguishable, so expect ~50% balanced accuracy. "
+                 "'Exclude Fresh' keeps only the stages where position can matter.")
 
 d1, d2, d3, d4 = st.columns(4)
 with d1:
@@ -199,6 +208,8 @@ def _build_subset(season_filter):
         mask &= wide[POSITION_COL].astype(str) == pos_scope
     if season_filter != "All":
         mask &= wide[SEASON_COL].astype(str) == season_filter
+    if stage_set != "All stages":
+        mask &= ds.stage_subset_mask(wide[STAGE_COL], stage_set)
     if is_cls:
         counts = lab[mask].astype(str).value_counts()
         mask &= lab.astype(str).isin(counts[counts >= min_class].index)
@@ -588,7 +599,8 @@ def _run_cls(sub=sub, rel=rel, use_test=use_test, scope_label=None) -> dict:
 
 
 def _settings_text(what, n_dev, g_dev, rel, use_test, scope_label=None) -> str:
-    bits = [str(what), rank, f"position={pos_scope}", f"season={scope_label or season_scope}", cv_choice,
+    bits = [str(what), rank, f"position={pos_scope}", f"season={scope_label or season_scope}",
+            f"samples={stage_set}", cv_choice,
             f"{n_dev} samples, {g_dev} carcasses in cross-validation", f"{rel.shape[1]} taxa"]
     if use_log:
         bits.append("log outcome")
@@ -785,7 +797,8 @@ def _run_every_season(include_pooled: bool):
     st.session_state["ml_multi"] = {
         "task": task, "kind": "cls" if is_cls else "reg", "results": results, "skipped": skipped,
         "counts": pd.DataFrame(count_rows), "target": (cls_col if is_cls else target),
-        "settings": (f"{task} | {rank} | position={pos_scope} | {cv_choice} | prevalence >= {prevalence}% | "
+        "settings": (f"{task} | {rank} | position={pos_scope} | samples={stage_set} | {cv_choice} | "
+                     f"prevalence >= {prevalence}% | "
                      f"{'log outcome | ' if use_log and not is_cls else ''}"
                      f"{'+Season/Position features | ' if add_meta else ''}no final test set"),
     }
@@ -879,7 +892,7 @@ if each_mode:
     if st.button("Run every season", type="primary", key="ml_run_btn"):
         _run_every_season(include_pooled)
     multi = st.session_state.get("ml_multi")
-    if multi is None or multi["task"] != task:
+    if multi is None or multi["task"] != task or f"samples={stage_set}" not in multi["settings"]:
         st.info("Choose settings above, then click **Run every season**. Each season is cross-validated separately "
                 "on its own carcasses.")
     else:

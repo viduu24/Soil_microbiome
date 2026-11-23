@@ -482,6 +482,48 @@ def pairwise_permanova(dist: pd.DataFrame, grouping: pd.Series, permutations: in
     return table.sort_values("q_value").reset_index(drop=True)
 
 
+def permanova_by_season(dist: pd.DataFrame, meta: pd.DataFrame, group_col: str = "Family",
+                        season_col: str = "Season", permutations: int = 999, seed: int = 0) -> pd.DataFrame:
+    """
+    Season-wise PERMANOVA: tests `group_col` (default Family = Side/Under
+    position) SEPARATELY within each season, plus an "All seasons" row.
+    `meta` must be indexed by sample.id. Seasons with <2 levels of
+    `group_col` or <4 samples are reported with NaN rather than dropped, so
+    the table always shows every season.
+    """
+    meta = meta.loc[meta.index.intersection(dist.index)]
+    rows = []
+    for season, sub in [("All seasons", meta)] + sorted(meta.groupby(season_col), key=lambda kv: str(kv[0])):
+        g = sub[group_col].dropna()
+        row = {"Season": season, "n_samples": len(g), "n_groups": g.nunique(),
+               "pseudo_F": np.nan, "R2": np.nan, "p_value": np.nan}
+        if g.nunique() >= 2 and len(g) >= 4:
+            r = permanova(dist.loc[g.index, g.index], g, permutations=permutations, seed=seed)
+            row.update(pseudo_F=r["F"], R2=r["R2"], p_value=r["p_value"])
+        rows.append(row)
+    out = pd.DataFrame(rows)
+    ok = out["p_value"].notna() & (out["Season"] != "All seasons")
+    out["q_value_seasons"] = np.nan
+    if ok.any():
+        out.loc[ok, "q_value_seasons"] = _benjamini_hochberg(out.loc[ok, "p_value"].to_numpy())
+    return out
+
+
+def fresh_baseline_check(dist: pd.DataFrame, meta: pd.DataFrame, stage_col: str = "Stage",
+                         fresh_label: str = "fresh", **kwargs) -> pd.DataFrame:
+    """
+    Side-vs-Under PERMANOVA restricted to Fresh-stage samples, per season.
+    At the Fresh stage the carcass hasn't altered the soil yet, so Side and
+    Under should NOT differ -- a non-significant result here, alongside a
+    significant one at later timepoints, supports position effects being
+    caused by decomposition rather than pre-existing site differences.
+    """
+    if stage_col not in meta.columns:
+        return pd.DataFrame()
+    fresh = meta[meta[stage_col].astype(str).str.strip().str.lower().str.startswith(fresh_label)]
+    return permanova_by_season(dist, fresh, **kwargs)
+
+
 # ---------------------------------------------------------------------------
 # ANCOM differential abundance
 # ---------------------------------------------------------------------------

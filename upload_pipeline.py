@@ -64,7 +64,7 @@ def apply_column_mapping(meta: pd.DataFrame, mapping: dict) -> pd.DataFrame:
         {"sample_id": "SampleID", "season": "collection_season",
          "adh": "DegreeHours", "stage": "decomp_stage",
          "position": "swab_location", "carcass": "subject_id"}
-    Only sample_id, season, adh, and stage are required; position and
+    Only sample_id, season, and adh are required (stage is optional); position and
     carcass are optional (position enables the same Side/Under-style
     grouping used throughout the dashboard; carcass enables Source
     Tracking, which orders samples per individual over time).
@@ -126,7 +126,9 @@ def run_upload_pipeline(
         warnings.append(f"Filtered '{filter_col}' == '{filter_value}': {before} -> {len(meta)} rows.")
 
     meta = apply_column_mapping(meta, column_mapping)
-    required = ["sample.id", "Season", "ADH", "Stage"]
+    # Stage is no longer an analysis variable; it's optional (only used as a
+    # join key by the optional weather merge).
+    required = ["sample.id", "Season", "ADH"]
     missing = [c for c in required if c not in meta.columns]
     if missing:
         raise ValueError(f"Required column(s) missing after mapping: {missing}. "
