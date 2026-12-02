@@ -48,6 +48,7 @@ PROCESSED_DIR = SRC_DIR / "processed"
 
 from data_source import data_available, get_wide
 import data_source as ds
+import results_store as rs
 from export_utils import add_figure_download_buttons
 
 st.set_page_config(page_title="Predict PMI / ADH / Position / Stage", layout="wide")
@@ -71,6 +72,8 @@ META_NAME = "Metadata only"
 ENSEMBLE_NAME = "Average of taxa models"
 EACH_SEASON = "Every season (side by side)"
 POOLED_NAME = "All seasons (pooled)"
+PAGE_KEY = "predict"          # folder name under saved_results/
+CODE_VERSION = "predict-v1"   # bump this string whenever the model code below changes: old saved results then stop being reused
 MIN_SEASON_CARCASSES = 4      # a season needs at least this many carcasses to be run on its own
 
 # ---------------------------------------------------------------------------
@@ -887,20 +890,111 @@ def _show_multi(multi):
                        mime="text/csv", key="ml_multi_pred_csv")
 
 
+# ---------------------------------------------------------------------------
+# Saved results ("memory"): identical settings on identical data load instantly instead of re-running
+# ---------------------------------------------------------------------------
+def _cfg() -> dict:
+    """Every setting that changes the result. Used (with a data fingerprint) as the saved-result key."""
+    c = {"task": task, "rank": rank, "target": cls_col if is_cls else target, "group": group_col,
+         "position": pos_scope, "season": season_scope, "stage_set": stage_set, "cv": cv_choice,
+         "k": int(k_folds) if cv_choice.startswith("Grouped") else None, "prevalence": prevalence,
+         "add_meta": bool(add_meta), "log": bool(use_log and not is_cls),
+         "rf": int(rf_trees), "gbm": int(gbm_trees), "ridge": float(ridge_alpha),
+         "kernel": float(kernel_alpha), "logit_c": float(logit_c), "svm_c": float(svm_c),
+         "min_class": int(min_class) if is_cls else None,
+         "drop_pipe": bool(drop_pipe) if (is_cls and cls_col == STAGE_COL) else None}
+    if use_test and not each_mode:
+        c.update({"n_test": int(n_test), "seed": int(seed)})
+    return c
+
+
+data_fp = rs.fingerprint(wide)
+st.session_state.setdefault("ml_view_override", False)
+r1, r2 = st.columns([3, 2])
+label_in = r1.text_input("Name for this result (optional)", key="ml_label",
+                         placeholder="e.g. Position, Summer, leave-one-carcass-out")
+force = r2.checkbox("Re-run even if a saved result exists", False, key="ml_force")
+
+
+def _auto_label(prefix: str) -> str:
+    return label_in.strip() or f"{prefix}{task} | {rank} | season={season_scope}"
+
+
+def _note(key: str, text: str):
+    st.session_state["ml_note"] = (key, text)
+
+
+def _show_note(key: str):
+    n = st.session_state.get("ml_note")
+    if n and n[0] == key:
+        st.success(n[1])
+
+
 if each_mode:
     include_pooled = st.checkbox("Also run all seasons pooled, for comparison", True, key="ml_pooled")
+    cfg = {**_cfg(), "pooled": bool(include_pooled)}
+    key = rs.make_key(PAGE_KEY, cfg, data_fp, CODE_VERSION)
+    saved = rs.load(PAGE_KEY, key)
     if st.button("Run every season", type="primary", key="ml_run_btn"):
-        _run_every_season(include_pooled)
+        st.session_state["ml_view_override"] = False
+        if saved and not force:
+            st.session_state["ml_multi"], st.session_state["ml_multi_key"] = saved["result"], key
+            _note(key, f"Loaded the saved result from {saved['meta']['saved_at']} (nothing was re-run).")
+        else:
+            _run_every_season(include_pooled)
+            st.session_state["ml_multi_key"] = key
+            ok = rs.save(PAGE_KEY, key, _auto_label("Every season: "), cfg, st.session_state["ml_multi"], data_fp, "multi")
+            _note(key, "Finished and saved." if ok else "Finished (could not save: the disk is read-only here).")
+    elif saved and not st.session_state["ml_view_override"] and st.session_state.get("ml_multi_key") != key:
+        st.session_state["ml_multi"], st.session_state["ml_multi_key"] = saved["result"], key
+        _note(key, f"Showing the saved result from {saved['meta']['saved_at']}. Tick 'Re-run' and run again to recompute.")
+    _show_note(key)
+    if st.session_state["ml_view_override"] and st.session_state.get("ml_view_mode") == "single":
+        st.info("You picked a single-run saved result. Set Season to anything except 'Every season' to see it.")
     multi = st.session_state.get("ml_multi")
-    if multi is None or multi["task"] != task or f"samples={stage_set}" not in multi["settings"]:
+    override = st.session_state["ml_view_override"] and st.session_state.get("ml_view_mode") == "multi"
+    if multi is None or (not override and (multi["task"] != task or f"samples={stage_set}" not in multi["settings"])):
         st.info("Choose settings above, then click **Run every season**. Each season is cross-validated separately "
                 "on its own carcasses.")
     else:
+        if override:
+            st.info("Showing a result picked from 'Saved results' below. Click Run to go back to the current settings.")
         _show_multi(multi)
 else:
+    cfg = _cfg()
+    key = rs.make_key(PAGE_KEY, cfg, data_fp, CODE_VERSION)
+    saved = rs.load(PAGE_KEY, key)
     if st.button("Run benchmark", type="primary", key="ml_run_btn"):
-        st.session_state["ml_result"] = _run_cls() if is_cls else _run_reg()
+        st.session_state["ml_view_override"] = False
+        if saved and not force:
+            st.session_state["ml_result"], st.session_state["ml_result_key"] = saved["result"], key
+            _note(key, f"Loaded the saved result from {saved['meta']['saved_at']} (nothing was re-run).")
+        else:
+            st.session_state["ml_result"] = _run_cls() if is_cls else _run_reg()
+            st.session_state["ml_result_key"] = key
+            ok = rs.save(PAGE_KEY, key, _auto_label(""), cfg, st.session_state["ml_result"], data_fp, "single")
+            _note(key, "Finished and saved." if ok else "Finished (could not save: the disk is read-only here).")
+    elif saved and not st.session_state["ml_view_override"] and st.session_state.get("ml_result_key") != key:
+        st.session_state["ml_result"], st.session_state["ml_result_key"] = saved["result"], key
+        _note(key, f"Showing the saved result from {saved['meta']['saved_at']}. Tick 'Re-run' and run again to recompute.")
+    _show_note(key)
+    if st.session_state["ml_view_override"]:
+        if st.session_state.get("ml_view_mode") == "multi":
+            st.info("You picked an every-season saved result. Set Season to 'Every season (side by side)' to see it.")
+        else:
+            st.info("Showing a result picked from 'Saved results' below. Click Run to go back to the current settings.")
     _show_single()
+
+picked = rs.library_ui(PAGE_KEY, data_fp, "rs")
+if picked:
+    m = picked["meta"]
+    st.session_state["ml_view_override"] = True
+    st.session_state["ml_view_mode"] = m.get("mode", "single")
+    if m.get("mode") == "multi":
+        st.session_state["ml_multi"], st.session_state["ml_multi_key"] = picked["result"], m["key"]
+    else:
+        st.session_state["ml_result"], st.session_state["ml_result_key"] = picked["result"], m["key"]
+    st.rerun()
 
 with st.expander("How to read this / cautions"):
     st.markdown(
