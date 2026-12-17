@@ -1,4 +1,4 @@
-# src/trajectories.py
+# src/pages/1_Trajectories.py
 import sys
 
 import streamlit as st
@@ -13,7 +13,7 @@ from scipy import stats
 # directory the terminal happens to be in when streamlit is launched.
 # wrangle.py used the same relative "processed" path and was run from
 # src/, so it created src/processed/*.parquet — mirror that here.
-SRC_DIR = Path(__file__).resolve().parent
+SRC_DIR = Path(__file__).resolve().parent.parent
 PROCESSED_DIR = SRC_DIR / "processed"
 sys.path.insert(0, str(SRC_DIR))
 
@@ -481,7 +481,7 @@ def main():
     # Stage is off by default (Season + ADH / Days Since Death carry the time
     # axis), but can be switched back on here. Stage always stays in the
     # metadata because the weather merge uses it as a join key.
-    include_stage = False   # the "Include decomposition Stage" toggle lives on the modeling pages only
+    include_stage = ds.include_stage_toggle("trajectories", "Stage" in df_rank.columns)
     x_axis_options = ["ADH"]
     if "DaysSinceDeath" in df_rank.columns:
         x_axis_options.append("Days Since Death")

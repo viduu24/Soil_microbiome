@@ -1,4 +1,4 @@
-# src/alpha_diversity_page.py
+# src/pages/3_Alpha_Diversity.py
 """
 Streamlit page: alpha diversity (observed richness, Chao1, Shannon) on
 rarefied counts, viewable by any combination of metadata parameters, month by

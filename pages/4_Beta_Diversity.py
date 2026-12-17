@@ -1,4 +1,4 @@
-# src/pages/1_Diversity.py
+# src/pages/4_Beta_Diversity.py
 import sys
 from pathlib import Path
 
@@ -16,11 +16,12 @@ import data_source as ds
 from export_utils import add_figure_download_buttons
 
 
-st.set_page_config(page_title="Alpha & Beta Diversity", layout="wide")
-st.title("Alpha & Beta Diversity")
+st.set_page_config(page_title="Beta diversity", layout="wide")
+st.title("Beta diversity")
 st.caption(
-    "Richness/evenness within samples (alpha) and community dissimilarity "
-    "between samples (beta), computed on the rarefied counts wrangle.py exports."
+    "How different samples are from each other (Bray-Curtis / Jaccard), shown as a PCoA plot, with PERMANOVA "
+    "tests of whether groups separate. Computed on the rarefied counts wrangle.py exports. "
+    "Diversity within a single sample is on the Alpha diversity page."
 )
 
 
@@ -58,7 +59,6 @@ rank = st.sidebar.radio("Taxonomic level", options=ds.available_ranks(PROCESSED_
                         help="ASV appears once wrangle.py has been run with ASV_TABLE_PATH / "
                              "ASV_TAXONOMY_PATH set (diversity on individual sequence variants "
                              "instead of collapsed Family/Phylum counts).")
-alpha_rank = alpha_df[alpha_df["rank"] == rank]
 
 # --- Season-wise scope + optional stage-based sample set ---
 SEASON_ALL = "All seasons"
@@ -87,89 +87,9 @@ def _scope(df: pd.DataFrame, season: bool = True) -> pd.DataFrame:
     return df
 
 
-alpha_rank = _scope(alpha_rank)
-if alpha_rank.empty:
-    st.warning(f"No alpha diversity rows for {rank} with the current filters"
-               + (" -- re-run wrangle.py with the ASV paths set." if rank == "ASV" else "."))
 scope_note = f"{season_scope}" + ("" if stage_set == "All stages" else f", {stage_set}")
 st.caption(f"Showing: **{rank}**, **{scope_note}**")
 
-# --- Alpha diversity ---
-st.header("Alpha diversity")
-metric = st.sidebar.radio(
-    "Alpha metric", options=["observed_richness", "chao1", "shannon"], horizontal=True
-)
-
-alpha_view = st.sidebar.radio(
-    "Alpha diversity view",
-    options=["By category (box plot)", "By continuous variable (scatter)"] if numeric_candidates else ["By category (box plot)"],
-    help="'By continuous variable' plots diversity against a numeric time proxy "
-         "(ADH or Days Since Death) instead of grouping samples into categories.",
-)
-
-if alpha_view == "By category (box plot)":
-    box_group_options = [c for c in meta_grouping_cols if not (c == "Season" and season_scope == SEASON_ALL)] \
-        or meta_grouping_cols
-    default_box = box_group_options.index("Family") if "Family" in box_group_options else 0
-    group_col = st.sidebar.selectbox("Group alpha diversity by", options=box_group_options,
-                                     index=default_box, format_func=_group_label)
-    split_by_season = season_scope == SEASON_ALL and group_col != "Season" and "Season" in alpha_rank.columns
-    fig_alpha = px.box(
-        alpha_rank, x=group_col, y=metric, color=group_col, points="all",
-        facet_col="Season" if split_by_season else None,
-        category_orders={"Season": seasons_avail},
-        labels={metric: metric.replace("_", " ").title(), group_col: _group_label(group_col)},
-    )
-    fig_alpha.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
-    fig_alpha.update_layout(showlegend=False, height=450)
-    st.plotly_chart(fig_alpha, use_container_width=True)
-    add_figure_download_buttons(fig_alpha, filename=f"alpha_diversity_{metric}_by_{group_col}", key_prefix="alpha_box")
-    table_cols = ["sample.id"] + (["Season"] if split_by_season else []) + [group_col, "observed_richness", "chao1", "shannon"]
-
-    # Within-season test of the chosen grouping (Kruskal-Wallis / Mann-Whitney)
-    from scipy.stats import kruskal as _kruskal
-    rows = []
-    season_groups = alpha_rank.groupby("Season") if "Season" in alpha_rank.columns else [(season_scope, alpha_rank)]
-    for s_name, s_df in season_groups:
-        vals = [g[metric].dropna().to_numpy() for _, g in s_df.groupby(group_col)]
-        vals = [v for v in vals if len(v)]
-        p = _kruskal(*vals).pvalue if len(vals) >= 2 and sum(len(v) for v in vals) > len(vals) else float("nan")
-        rows.append({"Season": s_name, "groups": len(vals), "n": int(sum(len(v) for v in vals)), "p_value": p})
-    if rows:
-        st.caption(f"{_group_label(group_col)} compared within each season (Kruskal-Wallis; with two groups "
-                   f"this is equivalent to Mann-Whitney):")
-        st.dataframe(pd.DataFrame(rows).round({"p_value": 4}), hide_index=True, width="stretch")
-else:
-    x_col = st.sidebar.selectbox("X-axis (continuous)", options=numeric_candidates, format_func=_group_label)
-    color_choice = st.sidebar.selectbox(
-        "Color by (optional category)", options=["None"] + meta_grouping_cols, format_func=_group_label,
-    )
-    color_arg = None if color_choice == "None" else color_choice
-    fig_alpha = px.scatter(
-        alpha_rank, x=x_col, y=metric, color=color_arg,
-        labels={metric: metric.replace("_", " ").title(), x_col: _group_label(x_col)},
-    )
-    # Simple linear trend line (scipy, already a dependency -- avoids needing
-    # statsmodels just for Plotly Express's built-in trendline option).
-    trend_data = alpha_rank[[x_col, metric]].dropna()
-    if len(trend_data) >= 2:
-        from scipy.stats import linregress
-        slope, intercept, r_value, _, _ = linregress(trend_data[x_col], trend_data[metric])
-        x_range = [trend_data[x_col].min(), trend_data[x_col].max()]
-        fig_alpha.add_trace(go.Scatter(
-            x=x_range, y=[slope * xv + intercept for xv in x_range],
-            mode="lines", name=f"Linear trend (R²={r_value**2:.2f})",
-            line=dict(color="firebrick", dash="dash"),
-        ))
-    fig_alpha.update_layout(height=450)
-    st.plotly_chart(fig_alpha, width="stretch")
-    add_figure_download_buttons(fig_alpha, filename=f"alpha_diversity_{metric}_vs_{x_col}", key_prefix="alpha_scatter")
-    table_cols = ["sample.id", x_col, "observed_richness", "chao1", "shannon"]
-
-with st.expander("View alpha diversity table"):
-    st.dataframe(alpha_rank[table_cols], width="stretch")
-
-st.divider()
 
 # --- Beta diversity ---
 st.header("Beta diversity (PCoA)")
