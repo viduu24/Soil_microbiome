@@ -1,4 +1,4 @@
-# About.py  (entry point of the soil dashboard)
+# About.py  (first page of the soil dashboard)
 import streamlit as st
 
 DEVELOPER = "Vidushi Bhar"
@@ -31,7 +31,7 @@ st.header("What the website has")
 st.markdown("""
 | Page | What it shows |
 |---|---|
-| **Taxonomic Abundance Trajectories** (home) | How each bacterial group rises and falls over ADH or days since death, one panel per season, with a Side vs Under comparison |
+| **Taxonomic Abundance Trajectories** | How each bacterial group rises and falls over ADH or days since death, one panel per season, with a Side vs Under comparison |
 | **Alpha diversity** | How diverse each sample is, by season, position or any parameter, month by month, or by sampling date, with Kruskal-Wallis tests |
 | **Beta diversity** | How different samples are from each other (PCoA plot), with PERMANOVA tests by season, position and carcass |
 | **Differential Abundance (ANCOM)** | Which bacteria differ between seasons or positions, using a method built for percentage data |
